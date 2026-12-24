@@ -97,7 +97,7 @@ void onKey(String keyName, int keyCode, boolean state, boolean inGui) {
             confetti = null;
             client.print(util.color("&7[&bBOWL&7] &fLane packed up."));
         } else {
-            if (netModeIs("Guest")) netMsg("Guest mode: wait for the host to place the game.");
+            if (netModeIs("Guest")) netAskHost();
             else spawnLane();
         }
         return;
@@ -159,7 +159,6 @@ void spawnLane() {
     startZ = oz;
     isSpawned = true;
     netBeginSpawn();
-    netClearOpp();
     resetGame();
     netAfterSpawn(laneLen);
 
@@ -220,6 +219,8 @@ void applyBallStyle() {
 }
 
 void resetGame() {
+    turnMine = netRole != 2;
+    resetSheets();
     frame = 0;
     ballNo = 0;
     frameRolls = new int[10][3];
@@ -303,6 +304,7 @@ int countStanding() {
 
 void onPreUpdate() {
     netFlush();
+    netEvents();
     if (!isSpawned) return;
     Entity player = client.getPlayer();
     if (player == null) return;
@@ -331,7 +333,7 @@ void onPreUpdate() {
 
     if (!guiOpen) {
         if (gameState == ST_AIM) {
-            if (middleDown && !wasMiddleDown) {
+            if (middleDown && !wasMiddleDown && canAct()) {
                 gameState = ST_CHARGE;
                 chargePower = 50;
                 smoothCharge = 50;
@@ -387,13 +389,15 @@ double[] aimPathU = new double[128];
 double[] aimPathV = new double[128];
 
 void throwBall() {
-    updateAim();
+    if (!replaying) updateAim();
     if (!aimValid) {
         client.print(util.color("&7[&bBOWL&7] &cTurn toward the pins first."));
         client.playSound("random.fizz", 0.4f, 1.5f);
         return;
     }
 
+    if (!replaying) shotSeed = util.randomInt(1, 999999);
+    if (netRole != 0 && !replaying) netSend("TH", aimDirU + " " + aimDirV + " " + chargePower + " " + ballSpin + " " + shotSeed);
     double speed = 0.34 + 0.58 * (chargePower / 100.0);
     ballVelU = aimDirU * speed;
     ballVelV = aimDirV * speed;
@@ -533,8 +537,8 @@ void resolveBallPins() {
 
         double rel = (ballVelU - pins[i][2]) * nu + (ballVelV - pins[i][3]) * nv;
         if (rel > 0) {
-            pins[i][2] += rel * nu * 0.85 + (Math.random() - 0.5) * 0.13;
-            pins[i][3] += rel * nv * 0.85 + rel * 0.16 + (Math.random() - 0.5) * 0.09;
+            pins[i][2] += rel * nu * 0.85 + (pinNoise() - 0.5) * 0.13;
+            pins[i][3] += rel * nv * 0.85 + rel * 0.16 + (pinNoise() - 0.5) * 0.09;
             double ballDrag = standing ? 0.20 : 0.08;
             ballVelU -= rel * nu * ballDrag;
             ballVelV -= rel * nv * ballDrag;
@@ -706,7 +710,6 @@ void finalizeRoll() {
         showBanner("+" + knocked + " PINS", 0xFFE096);
     }
 
-    netSend("SC", (frame + 1) + " " + finalScore() + " " + knocked);
     gameState = ST_PAUSE;
     pauseTicks = 34;
     settleTicks = 0;
@@ -755,14 +758,31 @@ void afterRoll() {
     resetBall();
     banner = "";
     gameState = ST_AIM;
+    // A new frame hands the lane to the other player.
+    if (netRole != 0 && ballNo == 0) swapSheet();
 }
 
 void gameOver() {
+    if (netRole != 0) {
+        if (!otherDone) {
+            swapSheet();
+            otherDone = true;
+            resetPins();
+            resetBall();
+            banner = "";
+            gameState = ST_AIM;
+            return;
+        }
+        gameState = ST_OVER;
+        banner = "";
+        ballActive = false;
+        tallyMatch();
+        return;
+    }
     gameState = ST_OVER;
     banner = "";
     ballActive = false;
     int score = finalScore();
-    netSend("END", "" + score);
     client.print(util.color("&7[&bBOWL&7] &fFinal score: &b" + score
         + " &7(" + ratingFor(score) + ")  &8|  &7" + strikeCount + " strikes, "
         + spareCount + " spares"));
@@ -913,7 +933,7 @@ void onRenderWorld(float partialTicks) {
     gl.translate(-cam.x, -cam.y, -cam.z);
 
     drawLane();
-    drawAimPreview(partialTicks);
+    if (canAct()) drawAimPreview(partialTicks);
     drawPins(partialTicks);
     drawBall(partialTicks);
     drawConfetti(partialTicks);
@@ -1620,12 +1640,20 @@ void drawBox3D(double x, double y, double z, double w, double h, double d,
 
 void onRenderTick(float partialTicks) {
     if (!isSpawned) return;
+    netPanel();
     if (!client.getScreen().equals("")) return;
 
     int[] display = client.getDisplaySize();
     float sx = display[0] / 2.0f;
     float sy = display[1] / 2.0f;
-    netHud(sx);
+    if (netRole != 0 && !turnMine && gameState == ST_AIM) {
+        drawCenteredText(turnText(), sx, sy + 24.0f, 0.95f, 0x7FE7FF);
+        return;
+    }
+    if (netRole != 0 && peerID == -1) {
+        drawCenteredText(turnText(), sx, sy + 24.0f, 0.95f, 0x7FE7FF);
+        return;
+    }
 
     if (gameState == ST_OVER) {
         drawResult(sx, sy);
@@ -1651,15 +1679,14 @@ void onRenderTick(float partialTicks) {
 }
 
 void drawResult(float sx, float sy) {
-    int score = finalScore();
     if (netRole != 0) {
-        String line = !oppDone ? "waiting for " + peerName + "..."
-            : score == oppScore ? "draw" : (score > oppScore ? "victory" : "you are loser");
-        drawCenteredText(line, sx, sy - 22.0f, 2.0f, 0xFFD166);
-        drawCenteredText("you " + score + "  |  " + peerName + " " + oppScore, sx, sy + 14.0f, 0.9f, 0xFFFFFF);
-        if (oppDone) drawCenteredText("middle click to play again", sx, sy + 36.0f, 0.68f, 0xCCCCCC);
+        int mine = myScore(), theirs = oppScore();
+        drawCenteredText(mine == theirs ? "draw" : (mine > theirs ? "victory" : "you are loser"), sx, sy - 22.0f, 2.8f, 0xFFD166);
+        drawCenteredText("you " + mine + "  |  " + peerName + " " + theirs, sx, sy + 14.0f, 0.9f, 0xFFFFFF);
+        drawCenteredText("middle click to play again", sx, sy + 36.0f, 0.68f, 0xCCCCCC);
         return;
     }
+    int score = finalScore();
     boolean win = score >= 100;
     String text = win ? "victory" : "you are loser";
     int color = win ? 0x55FF55 : 0xFF5555;
@@ -1812,6 +1839,9 @@ int netRole = 0;              // 0 = local, 1 = host, 2 = guest
 String peerName = "Guest";
 ArrayList<String> netQueue = new ArrayList<>();
 long netLastSend = 0;
+double netSize = 0;
+String statPeer = "";
+int netRound = 0, pendingRound = 0;
 
 boolean netModeIs(String mode) {
     return modules.getSliderString(getScriptName(), "Mode").equals(mode);
@@ -1822,9 +1852,13 @@ void netBeginSpawn() {
     peerID = -1;
     peerName = "Guest";
     netQueue.clear();
+    netRound = 0;
+    pendingRound = 0;
+    netNewSession();
 }
 
 void netAfterSpawn(double size) {
+    netSize = size;
     if (netRole == 1) netSend("SP", startX + " " + startY + " " + startZ + " " + dirX + " " + dirZ
         + " " + size + " " + client.getUser());
 }
@@ -1863,7 +1897,9 @@ boolean onChat(String message, int type) {
         int id = Integer.parseInt(a[2]);
         if (id == myID) return false;
 
-        if (cmd.equals("SP")) {
+        if (cmd.equals("HI")) {
+            if (netRole == 1 && isSpawned && peerID == -1) netAfterSpawn(netSize);
+        } else if (cmd.equals("SP")) {
             if (!netModeIs("Guest")) return false;
             startX = Double.parseDouble(a[3]);
             startY = Double.parseDouble(a[4]);
@@ -1877,6 +1913,10 @@ boolean onChat(String message, int type) {
             peerID = id;
             peerName = a[9];
             isSpawned = true;
+            netRound = 0;
+            pendingRound = 0;
+            netNewSession();
+            statsFor(peerName);
             netStart(Double.parseDouble(a[8]));
             netSend("JN", id + " " + client.getUser());
             netMsg("Joined " + peerName + "'s game.");
@@ -1884,6 +1924,7 @@ boolean onChat(String message, int type) {
             if (netRole == 1 && peerID == -1 && Integer.parseInt(a[3]) == myID) {
                 peerID = id;
                 peerName = a[4];
+                statsFor(peerName);
                 netMsg(peerName + " joined your game!");
             }
         } else if (id == peerID) {
@@ -1902,50 +1943,158 @@ boolean onChat(String message, int type) {
     return false;
 }
 
-boolean oppDone = false;
-int oppScore = 0, oppStep = 0;
-
-void netClearOpp() {
-    oppDone = false;
-    oppScore = 0;
-    oppStep = 0;
+// Guest pressing the spawn key asks a host who spawned earlier to resend.
+void netAskHost() {
+    netMsg("Looking for the host's game...");
+    client.chat("/pc !BWL HI " + myID + " " + (client.time() % 100000L));
 }
 
-boolean canRestart() {
-    return netRole == 0 || oppDone;
+void netRestart() {
+    netRound++;
+    netSend("RS", "" + netRound);
+}
+
+void statsFor(String name) {
+    if (!name.equals(statPeer)) {
+        statPeer = name;
+        resetStats();
+    }
+}
+
+void drawPanel(String title, String nameA, String valueA, String nameB, String valueB, float y1) {
+    int[] display = client.getDisplaySize();
+    float rowH = render.getFontHeight() + 3;
+    float x2 = display[0] - 6, x1 = x2 - 104;
+    render.roundedRect(x1, y1, x2, y1 + rowH * 3 + 6, 4f, 0xB0111111);
+    render.text(util.color("&6&l" + title), x1 + 6, y1 + 5, 1.0f, 0xFFFFAA00, true);
+    drawPanelRow(x1, x2, y1 + 5 + rowH, "&e", nameA, valueA);
+    drawPanelRow(x1, x2, y1 + 5 + rowH * 2, "&7", nameB, valueB);
+}
+
+void drawPanelRow(float x1, float x2, float y, String colour, String name, String value) {
+    if (name.length() > 12) name = name.substring(0, 12);
+    render.text(util.color(colour + name), x1 + 6, y, 1.0f, 0xFFFFFFFF, true);
+    render.text(util.color("&f" + value), x2 - 6 - render.getFontWidth(value), y, 1.0f, 0xFFFFFFFF, true);
+}
+
+boolean turnMine = true;
+boolean replaying = false;
+ArrayList<String[]> netShots = new ArrayList<>();
+
+boolean canAct() {
+    return netRole == 0 || (turnMine && peerID != -1);
+}
+
+String turnText() {
+    if (peerID == -1) return "waiting for an opponent...";
+    return peerName + "'s turn";
 }
 
 void userRestart() {
-    if (!canRestart()) return;
-    netSend("RS", "");
-    netClearOpp();
+    if (netRole != 0) netRestart();
     resetGame();
 }
 
-void netHud(float sx) {
-    if (netRole == 0) return;
-    String text = peerID == -1 ? "waiting for an opponent..."
-        : peerName + "  |  " + (oppDone ? "finished" : "frame " + oppStep) + "  |  score " + oppScore;
-    drawCenteredText(text, sx, 76.0f, 0.75f, 0x7FE7FF);
+void netNewSession() {
+    netShots.clear();
+}
+
+// Remote actions are applied in order, once our copy has caught up.
+void netEvents() {
+    if (netRole == 0 || !isSpawned) return;
+    if (pendingRound > netRound && gameState == ST_OVER) {
+        netRound = pendingRound;
+        resetGame();
+    }
+    if (!turnMine && gameState == ST_AIM && !netShots.isEmpty()) replay(netShots.remove(0));
+}
+
+void netData(String cmd, String[] a) {
+    if (cmd.equals("TH")) netShots.add(a);
+    else if (cmd.equals("RS")) pendingRound = Integer.parseInt(a[3]);
+}
+
+int shotSeed = 1;
+int[][] otherRolls = new int[10][3];
+int[] otherCount = new int[10];
+int otherFrame = 0, otherStrikes = 0, otherSpares = 0;
+boolean otherDone = false;   // the player who is not throwing has finished
+int myMatches = 0, oppMatches = 0;
+
+// Seeded so every client scatters the pins identically.
+double pinNoise() {
+    shotSeed = (int) ((shotSeed * 1103515245L + 12345L) & 0x7fffffffL);
+    return (shotSeed >>> 8) / 8388608.0;
+}
+
+void resetSheets() {
+    otherRolls = new int[10][3];
+    otherCount = new int[10];
+    otherFrame = 0;
+    otherStrikes = 0;
+    otherSpares = 0;
+    otherDone = false;
+}
+
+void resetStats() {
+    myMatches = 0;
+    oppMatches = 0;
+}
+
+void swapSheet() {
+    int[][] r = frameRolls; frameRolls = otherRolls; otherRolls = r;
+    int[] c = frameCount; frameCount = otherCount; otherCount = c;
+    int f = frame; frame = otherFrame; otherFrame = f;
+    int k = strikeCount; strikeCount = otherStrikes; otherStrikes = k;
+    int p = spareCount; spareCount = otherSpares; otherSpares = p;
+    ballNo = 0;
+    turnMine = !turnMine;
+}
+
+int parkedScore() {
+    swapSheet();
+    int score = finalScore();
+    swapSheet();
+    return score;
+}
+
+// swapSheet resets ballNo, so it is restored around the lookup.
+int scoreFor(boolean mine) {
+    if (mine == turnMine) return finalScore();
+    int keep = ballNo;
+    int score = parkedScore();
+    ballNo = keep;
+    return score;
+}
+
+int myScore() { return scoreFor(true); }
+int oppScore() { return scoreFor(false); }
+
+void tallyMatch() {
+    int mine = myScore(), theirs = oppScore();
+    if (mine > theirs) myMatches++;
+    else if (theirs > mine) oppMatches++;
 }
 
 void netStart(double size) {
     laneLen = size;
     showGuide = modules.getSliderString(getScriptName(), "Aim Guide").equals("On");
-    netClearOpp();
     resetGame();
 }
 
-void netData(String cmd, String[] a) {
-    if (cmd.equals("SC")) {
-        oppStep = Integer.parseInt(a[3]);
-        oppScore = Integer.parseInt(a[4]);
-        netMsg(peerName + " knocked down " + a[5] + " pins.");
-    } else if (cmd.equals("END")) {
-        oppScore = Integer.parseInt(a[3]);
-        oppDone = true;
-    } else if (cmd.equals("RS") && gameState == ST_OVER) {
-        netClearOpp();
-        resetGame();
-    }
+void replay(String[] a) {
+    aimDirU = Double.parseDouble(a[3]);
+    aimDirV = Double.parseDouble(a[4]);
+    chargePower = Double.parseDouble(a[5]);
+    ballSpin = Double.parseDouble(a[6]);
+    shotSeed = Integer.parseInt(a[7]);
+    aimValid = true;
+    replaying = true;
+    throwBall();
+    replaying = false;
+}
+
+void netPanel() {
+    if (netRole == 0) drawPanel("BOWLING", client.getUser(), "" + finalScore(), "Frame", "" + (frame + 1), 64f);
+    else drawPanel("BOWL " + myMatches + ":" + oppMatches, client.getUser(), "" + myScore(), peerName, "" + oppScore(), 64f);
 }

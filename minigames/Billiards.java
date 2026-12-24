@@ -90,7 +90,8 @@ boolean isBotMode() {
 void onKey(String keyName, int keyCode, boolean state, boolean inGui) {
     if (state && !inGui && keyName.equalsIgnoreCase(spawnKey)) {
         if (isGuestMode()) {
-            client.print(util.color("&7[&dBLD&7] &cYou are in Guest mode. Wait for the host to spawn the table!"));
+            client.print(util.color("&7[&dBLD&7] &fLooking for the host's table..."));
+            client.chat("/pc !BLD_HI " + myID + " " + (client.time() % 100000L));
             return;
         }
 
@@ -178,6 +179,13 @@ boolean onChat(String msg, int type) {
             
             if (msgID == myID) {
                 return false; 
+            }
+
+            if (args[0].equals("!BLD_HI")) {
+                if (isHostMode() && isSpawned && guestName.equals("Guest")) {
+                    client.chat("/pc !BLD_SP " + myID + " " + startX + " " + startY + " " + startZ + " " + myName + " " + tW + " " + tL);
+                }
+                return false;
             }
 
             if (args[0].equals("!BLD_RM")) {
@@ -366,6 +374,12 @@ double distPointLine(double px, double pz, double l1x, double l1z, double l2x, d
 }
 
 void onPreUpdate() {
+    // A result can be set by the simulation and again by chat; count it once.
+    if (!winMessage.equals("") && winMessageUntil - countedUntil > 6000) {
+        countedUntil = winMessageUntil;
+        if (winMessage.equals("victory")) myWins++;
+        else if (winMessage.equals("you are loser")) oppWins++;
+    }
     if (!isSpawned || balls == null) return;
     boolean guiOpen = !client.getScreen().equals("");
     if (guiOpen) {
@@ -1076,6 +1090,7 @@ void onRenderWorld(float partialTicks) {
 }
 
 void onRenderTick(float partialTicks) {
+    if (isSpawned || client.time() < winMessageUntil) drawStatsPanel();
     if (!client.getScreen().equals("")) return;
 
     int[] display = client.getDisplaySize(); 
@@ -1206,4 +1221,24 @@ String getDigitMap(int num) {
     if (num==1) return ".X.XX..X..X.XXX"; if (num==2) return "XXX..XXXXX..XXX"; if (num==3) return "XXX..XXXX..XXXX";
     if (num==4) return "X.XX.XXXX..X..X"; if (num==5) return "XXXX..XXX..XXXX"; if (num==6) return "XXXX..XXXX.XXXX";
     if (num==7) return "XXX..X..X..X..X"; if (num==8) return "XXXX.XXXXX.XXXX"; if (num==9) return "XXXX.XXXX..XXXX"; return "..............."; 
+}
+
+// ---------------------------------------------------------------- stats
+
+int myWins = 0, oppWins = 0;
+long countedUntil = 0;
+
+void drawStatsPanel() {
+    int[] display = client.getDisplaySize();
+    float rowH = render.getFontHeight() + 3;
+    float x2 = display[0] - 6, x1 = x2 - 104, y1 = 34;
+    String other = isHost ? guestName : hostName;
+    if (other.equals("")) other = "Solo";
+    if (other.length() > 12) other = other.substring(0, 12);
+    render.roundedRect(x1, y1, x2, y1 + rowH * 3 + 6, 4f, 0xB0111111);
+    render.text(util.color("&6&lBILLIARDS"), x1 + 6, y1 + 5, 1.0f, 0xFFFFAA00, true);
+    render.text(util.color("&e" + myName), x1 + 6, y1 + 5 + rowH, 1.0f, 0xFFFFFFFF, true);
+    render.text("" + myWins, x2 - 6 - render.getFontWidth("" + myWins), y1 + 5 + rowH, 1.0f, 0xFFFFFFFF, true);
+    render.text(util.color("&7" + other), x1 + 6, y1 + 5 + rowH * 2, 1.0f, 0xFFFFFFFF, true);
+    render.text("" + oppWins, x2 - 6 - render.getFontWidth("" + oppWins), y1 + 5 + rowH * 2, 1.0f, 0xFFFFFFFF, true);
 }

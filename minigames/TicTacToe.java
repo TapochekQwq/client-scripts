@@ -74,7 +74,7 @@ void onKey(String keyName, int keyCode, boolean state, boolean inGui) {
             isSpawned = false;
             client.print(util.color("&7[&bTICTAC&7] &fBoard packed up."));
         } else {
-            if (netModeIs("Guest")) netMsg("Guest mode: wait for the host to place the game.");
+            if (netModeIs("Guest")) netAskHost();
             else spawnBoard();
         }
         return;
@@ -201,12 +201,12 @@ void startRound() {
     sparks = new double[70][9];
 
     turn = netRole == 2 ? 2 : 1;
-    netMoves.clear();
     botDelay = 0;
 }
 
 void onPreUpdate() {
     netFlush();
+    netEvents();
     if (!isSpawned) return;
     Entity player = client.getPlayer();
     if (player == null) return;
@@ -360,6 +360,7 @@ void collectWinLine(int player) {
 }
 
 void endRound(int winner) {
+    tally(winner);
     gameState = TT_OVER;
     roundWinner = winner;
     if (winner == 1) collectWinLine(1);
@@ -908,6 +909,7 @@ int clamp255(double v) {
 
 void onRenderTick(float partialTicks) {
     if (!isSpawned) return;
+    netPanel();
     if (!client.getScreen().equals("")) return;
 
     int[] display = client.getDisplaySize();
@@ -1029,6 +1031,9 @@ int netRole = 0;              // 0 = local, 1 = host, 2 = guest
 String peerName = "Guest";
 ArrayList<String> netQueue = new ArrayList<>();
 long netLastSend = 0;
+double netSize = 0;
+String statPeer = "";
+int netRound = 0, pendingRound = 0;
 
 boolean netModeIs(String mode) {
     return modules.getSliderString(getScriptName(), "Mode").equals(mode);
@@ -1039,9 +1044,13 @@ void netBeginSpawn() {
     peerID = -1;
     peerName = "Guest";
     netQueue.clear();
+    netRound = 0;
+    pendingRound = 0;
+    netNewSession();
 }
 
 void netAfterSpawn(double size) {
+    netSize = size;
     if (netRole == 1) netSend("SP", startX + " " + startY + " " + startZ + " " + dirX + " " + dirZ
         + " " + size + " " + client.getUser());
 }
@@ -1080,7 +1089,9 @@ boolean onChat(String message, int type) {
         int id = Integer.parseInt(a[2]);
         if (id == myID) return false;
 
-        if (cmd.equals("SP")) {
+        if (cmd.equals("HI")) {
+            if (netRole == 1 && isSpawned && peerID == -1) netAfterSpawn(netSize);
+        } else if (cmd.equals("SP")) {
             if (!netModeIs("Guest")) return false;
             startX = Double.parseDouble(a[3]);
             startY = Double.parseDouble(a[4]);
@@ -1094,6 +1105,10 @@ boolean onChat(String message, int type) {
             peerID = id;
             peerName = a[9];
             isSpawned = true;
+            netRound = 0;
+            pendingRound = 0;
+            netNewSession();
+            statsFor(peerName);
             netStart(Double.parseDouble(a[8]));
             netSend("JN", id + " " + client.getUser());
             netMsg("Joined " + peerName + "'s game.");
@@ -1101,6 +1116,7 @@ boolean onChat(String message, int type) {
             if (netRole == 1 && peerID == -1 && Integer.parseInt(a[3]) == myID) {
                 peerID = id;
                 peerName = a[4];
+                statsFor(peerName);
                 netMsg(peerName + " joined your game!");
             }
         } else if (id == peerID) {
@@ -1119,7 +1135,42 @@ boolean onChat(String message, int type) {
     return false;
 }
 
+// Guest pressing the spawn key asks a host who spawned earlier to resend.
+void netAskHost() {
+    netMsg("Looking for the host's game...");
+    client.chat("/pc !TTT HI " + myID + " " + (client.time() % 100000L));
+}
+
+void netRestart() {
+    netRound++;
+    netSend("RS", "" + netRound);
+}
+
+void statsFor(String name) {
+    if (!name.equals(statPeer)) {
+        statPeer = name;
+        resetStats();
+    }
+}
+
+void drawPanel(String title, String nameA, String valueA, String nameB, String valueB, float y1) {
+    int[] display = client.getDisplaySize();
+    float rowH = render.getFontHeight() + 3;
+    float x2 = display[0] - 6, x1 = x2 - 104;
+    render.roundedRect(x1, y1, x2, y1 + rowH * 3 + 6, 4f, 0xB0111111);
+    render.text(util.color("&6&l" + title), x1 + 6, y1 + 5, 1.0f, 0xFFFFAA00, true);
+    drawPanelRow(x1, x2, y1 + 5 + rowH, "&e", nameA, valueA);
+    drawPanelRow(x1, x2, y1 + 5 + rowH * 2, "&7", nameB, valueB);
+}
+
+void drawPanelRow(float x1, float x2, float y, String colour, String name, String value) {
+    if (name.length() > 12) name = name.substring(0, 12);
+    render.text(util.color(colour + name), x1 + 6, y, 1.0f, 0xFFFFFFFF, true);
+    render.text(util.color("&f" + value), x2 - 6 - render.getFontWidth(value), y, 1.0f, 0xFFFFFFFF, true);
+}
+
 ArrayList<Integer> netMoves = new ArrayList<>();
+int myWins = 0, oppWins = 0, ties = 0;
 
 String opp(String bot) {
     return netRole == 0 ? bot : peerName;
@@ -1130,14 +1181,43 @@ String waitText() {
     return peerID == -1 ? "waiting for an opponent..." : "waiting for " + peerName + "...";
 }
 
+void netNewSession() {
+    netMoves.clear();
+}
+
+void resetStats() {
+    myWins = 0;
+    oppWins = 0;
+    ties = 0;
+}
+
+void tally(int winner) {
+    if (winner == 1) myWins++;
+    else if (winner == 2) oppWins++;
+    else ties++;
+}
+
+void netPanel() {
+    drawPanel("WINS" + (ties > 0 ? " (" + ties + " draw)" : ""), client.getUser(), "" + myWins,
+        opp("Bot"), "" + oppWins, 34f);
+}
+
 void userRestart() {
-    netSend("RS", "");
+    if (netRole != 0) netRestart();
     startRound();
+}
+
+// A remote restart waits until our own board has finished the round.
+void netEvents() {
+    if (netRole != 0 && pendingRound > netRound && gameState == TT_OVER) {
+        netRound = pendingRound;
+        startRound();
+    }
 }
 
 void netData(String cmd, String[] a) {
     if (cmd.equals("MV")) netMoves.add(Integer.parseInt(a[3]));
-    else if (cmd.equals("RS") && gameState == TT_OVER) startRound();
+    else if (cmd.equals("RS")) pendingRound = Integer.parseInt(a[3]);
 }
 
 void netStart(double size) {
