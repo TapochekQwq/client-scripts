@@ -52,16 +52,19 @@ long bannerUntil = 0;
 double[][] sparks = new double[80][9];
 
 void onLoad() {
+    modules.registerSlider("Mode", "", 0, new String[]{"Bot", "Host", "Guest"});
     modules.registerSlider("Spawn Key", "", 0, new String[]{"U", "K", "N", "G", "J", "L"});
     modules.registerSlider("Board Distance", " blocks", 5.0, 4.0, 6.5, 0.5);
     modules.registerSlider("Bot Level", "", 1, new String[]{"light", "normal", "high"});
 }
 
 void onEnable() {
+    if (myID == -1) myID = util.randomInt(100000, 999999);
     isSpawned = false;
 }
 
 void onDisable() {
+    netLeave();
     isSpawned = false;
 }
 
@@ -71,16 +74,18 @@ void onKey(String keyName, int keyCode, boolean state, boolean inGui) {
     String spawnKey = modules.getSliderString(getScriptName(), "Spawn Key");
     if (keyName.equalsIgnoreCase(spawnKey)) {
         if (isSpawned) {
+            netLeave();
             isSpawned = false;
             client.print(util.color("&7[&bCONNECT4&7] &fBoard packed up."));
         } else {
-            spawnBoard();
+            if (netModeIs("Guest")) netMsg("Guest mode: wait for the host to place the game.");
+            else spawnBoard();
         }
         return;
     }
 
     if (gameState == CF_OVER && keyName.equalsIgnoreCase("R")) {
-        startRound();
+        userRestart();
         return;
     }
 
@@ -129,14 +134,16 @@ void spawnBoard() {
     startX = ox;
     startY = oy;
     startZ = oz;
+    netBeginSpawn();
     isSpawned = true;
     playerWins = 0;
     botWins = 0;
     drawCount = 0;
     startRound();
+    netAfterSpawn(boardDist);
 
     client.print(util.color("&8&m--------------------------------"));
-    client.print(util.color("&b&lCONNECT FOUR &7- you vs the bot"));
+    client.print(util.color("&b&lCONNECT FOUR &7- " + (netRole == 0 ? "you vs the bot" : "multiplayer")));
     client.print(util.color("&7Aim at a column &fthen middle click to drop"));
     client.print(util.color("&7Or press &b1-7 &7to drop in that column"));
     client.print(util.color("&7First to connect four wins the round."));
@@ -182,7 +189,8 @@ void startRound() {
     aiDepth = botLevel.equals("light") ? 2 : (botLevel.equals("high") ? 5 : 4);
 
     board = new int[COLS][ROWS];
-    turn = 1;
+    turn = netRole == 2 ? 2 : 1;
+    netMoves.clear();
     selectedCol = 3;
     gameState = CF_PLAY;
     roundWinner = 0;
@@ -196,6 +204,7 @@ void startRound() {
 }
 
 void onPreUpdate() {
+    netFlush();
     if (!isSpawned) return;
     Entity player = client.getPlayer();
     if (player == null) return;
@@ -206,7 +215,7 @@ void onPreUpdate() {
     boolean middleDown = keybinds.isMouseDown(2);
     if (!guiOpen && middleDown && !wasMiddleDown) {
         if (gameState == CF_OVER) {
-            startRound();
+            userRestart();
         } else if (gameState == CF_PLAY && turn == 1 && !falling) {
             tryDrop(selectedCol);
         }
@@ -216,11 +225,15 @@ void onPreUpdate() {
     if (falling) {
         stepFall();
     } else if (gameState == CF_PLAY && turn == 2) {
-        if (botDelay > 0) {
-            botDelay--;
-        } else {
-            int col = chooseBotColumn(aiDepth);
-            if (col >= 0) tryDrop(col);
+        if (netRole == 0) {
+            if (botDelay > 0) {
+                botDelay--;
+            } else {
+                int col = chooseBotColumn(aiDepth);
+                if (col >= 0) tryDrop(col);
+            }
+        } else if (!netMoves.isEmpty()) {
+            tryDrop(netMoves.remove(0));
         }
     }
 
@@ -262,6 +275,10 @@ void tryDrop(int col) {
         if (turn == 1) showBanner("COLUMN FULL", 0xFF6B6B);
         if (!silent) client.playSound("random.fizz", 0.4f, 1.6f);
         return;
+    }
+    if (netRole != 0 && turn == 1) {
+        if (peerID == -1) { showBanner("WAITING FOR OPPONENT", 0xFF6B6B); return; }
+        netSend("MV", "" + col);
     }
     startFall(col, row, turn);
 }
@@ -832,7 +849,7 @@ void onRenderTick(float partialTicks) {
         drawCenteredText("middle click to drop  |  column " + (selectedCol + 1),
             sx, sy + 39.0f, 0.62f, 0xAAAAAA);
     } else if (turn == 2 && !falling) {
-        drawCenteredText("bot is thinking...", sx, sy + 24.0f, 0.80f, 0xDDDDDD);
+        drawCenteredText(waitText(), sx, sy + 24.0f, 0.80f, 0xDDDDDD);
     }
 }
 
@@ -857,11 +874,11 @@ void drawTopPanel(float sx, float sy) {
 
     drawCenteredText("YOU", x0 + 56.0f, y0 + 5.0f, 0.55f, 0xFF8A7A);
     drawCenteredText("" + playerWins, x0 + 56.0f, y0 + 15.0f, 1.7f, 0xFFFFFF);
-    drawCenteredText("BOT", x0 + 284.0f, y0 + 5.0f, 0.55f, 0xFFD166);
+    drawCenteredText(opp("BOT"), x0 + 284.0f, y0 + 5.0f, 0.55f, 0xFFD166);
     drawCenteredText("" + botWins, x0 + 284.0f, y0 + 15.0f, 1.7f, 0xFFFFFF);
 
     drawCenteredText("DRAWS " + drawCount, sx, y0 + 5.0f, 0.50f, 0x8FA6B8);
-    String state = gameState == CF_OVER ? "ROUND OVER" : (turn == 1 ? "YOUR TURN" : "BOT TURN");
+    String state = gameState == CF_OVER ? "ROUND OVER" : (turn == 1 ? "YOUR TURN" : opp("BOT") + " TURN");
     drawCenteredText(state, sx, y0 + 19.0f, 0.58f, turn == 1 ? 0x7FE7FF : 0xFFD166);
     drawCenteredText("COLUMN " + (selectedCol + 1), sx, y0 + 32.0f, 0.62f, 0xFFFFFF);
 
@@ -895,7 +912,7 @@ void drawSummary(float sx, float sy) {
     render.rect(x0 + 2.0f, y0 + 1.0f, x0 + w - 2.0f, y0 + 3.0f,
         draw ? 0x88FFD166 : (playerWon ? 0x887FE7FF : 0x88FF6B6B));
 
-    drawCenteredText(draw ? "DRAW" : (playerWon ? "YOU WIN!" : "BOT WINS"),
+    drawCenteredText(draw ? "DRAW" : (playerWon ? "YOU WIN!" : opp("BOT") + " WINS"),
         sx, y0 + 15.0f, 1.55f, draw ? 0xFFD166 : (playerWon ? 0x7FE7FF : 0xFF6B6B));
     drawCenteredText(playerWins + "  -  " + botWins, sx, y0 + 48.0f, 2.2f, 0xFFFFFF);
     drawCenteredText("ROUND SCORE", sx, y0 + 85.0f, 0.60f, 0x9FB3C8);
@@ -913,7 +930,128 @@ void drawCenteredText(String text, float x, float y, float scale, int color) {
     render.text(text, x - w * 0.5f, y, scale, color, true);
 }
 
+// ---------------------------------------------------------------- multiplayer (party chat)
 
+int myID = -1, peerID = -1;
+int netRole = 0;              // 0 = local, 1 = host, 2 = guest
+String peerName = "Guest";
+ArrayList<String> netQueue = new ArrayList<>();
+long netLastSend = 0;
 
+boolean netModeIs(String mode) {
+    return modules.getSliderString(getScriptName(), "Mode").equals(mode);
+}
 
+void netBeginSpawn() {
+    netRole = netModeIs("Host") ? 1 : 0;
+    peerID = -1;
+    peerName = "Guest";
+    netQueue.clear();
+}
 
+void netAfterSpawn(double size) {
+    if (netRole == 1) netSend("SP", startX + " " + startY + " " + startZ + " " + dirX + " " + dirZ
+        + " " + size + " " + client.getUser());
+}
+
+// The trailing number keeps Hypixel from rejecting a repeated message.
+void netSend(String cmd, String args) {
+    if (netRole == 0) return;
+    netQueue.add("/pc !C4 " + cmd + " " + myID + " " + args + " " + (client.time() % 100000L));
+}
+
+void netFlush() {
+    if (netQueue.isEmpty() || client.time() - netLastSend < 1000L) return;
+    netLastSend = client.time();
+    client.chat(netQueue.remove(0));
+}
+
+void netLeave() {
+    netQueue.clear();
+    if (netRole != 0 && isSpawned) client.chat("/pc !C4 RM " + myID + " " + (client.time() % 100000L));
+    netRole = 0;
+    peerID = -1;
+}
+
+void netMsg(String text) {
+    client.print(util.color("&7[&bCONNECT4&7] &f" + text));
+}
+
+// The command is located by its tag, so any party chat format works.
+boolean onChat(String message, int type) {
+    String clean = util.strip(message);
+    int at = clean.indexOf("!C4 ");
+    if (at < 0 || !(netModeIs("Host") || netModeIs("Guest"))) return true;
+    try {
+        String[] a = clean.substring(at).trim().split(" ");
+        String cmd = a[1];
+        int id = Integer.parseInt(a[2]);
+        if (id == myID) return false;
+
+        if (cmd.equals("SP")) {
+            if (!netModeIs("Guest")) return false;
+            startX = Double.parseDouble(a[3]);
+            startY = Double.parseDouble(a[4]);
+            startZ = Double.parseDouble(a[5]);
+            dirX = Double.parseDouble(a[6]);
+            dirZ = Double.parseDouble(a[7]);
+            perpX = dirZ;
+            perpZ = -dirX;
+            netQueue.clear();
+            netRole = 2;
+            peerID = id;
+            peerName = a[9];
+            isSpawned = true;
+            netStart(Double.parseDouble(a[8]));
+            netSend("JN", id + " " + client.getUser());
+            netMsg("Joined " + peerName + "'s game.");
+        } else if (cmd.equals("JN")) {
+            if (netRole == 1 && peerID == -1 && Integer.parseInt(a[3]) == myID) {
+                peerID = id;
+                peerName = a[4];
+                netMsg(peerName + " joined your game!");
+            }
+        } else if (id == peerID) {
+            if (cmd.equals("RM")) {
+                netMsg(peerName + " left the game.");
+                isSpawned = false;
+                netRole = 0;
+                peerID = -1;
+            } else {
+                netData(cmd, a);
+            }
+        }
+    } catch (Exception e) {
+        return true;
+    }
+    return false;
+}
+
+ArrayList<Integer> netMoves = new ArrayList<>();
+
+String opp(String bot) {
+    return netRole == 0 ? bot : peerName;
+}
+
+String waitText() {
+    if (netRole == 0) return "bot is thinking...";
+    return peerID == -1 ? "waiting for an opponent..." : "waiting for " + peerName + "...";
+}
+
+void userRestart() {
+    netSend("RS", "");
+    startRound();
+}
+
+void netData(String cmd, String[] a) {
+    if (cmd.equals("MV")) netMoves.add(Integer.parseInt(a[3]));
+    else if (cmd.equals("RS") && gameState == CF_OVER) startRound();
+}
+
+void netStart(double size) {
+    boardDist = size;
+    playerWins = 0;
+    botWins = 0;
+    drawCount = 0;
+    startRound();
+}

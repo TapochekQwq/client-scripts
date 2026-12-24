@@ -63,15 +63,18 @@ int bannerColor = 0xFFFFFF;
 long bannerUntil = 0;
 
 void onLoad() {
+    modules.registerSlider("Mode", "", 0, new String[]{"Solo", "Host", "Guest"});
     modules.registerSlider("Spawn Key", "", 0, new String[]{"U", "G", "N", "O", "M"});
     modules.registerSlider("Aim Guide", "", 0, new String[]{"On", "Off"});
 }
 
 void onEnable() {
+    if (myID == -1) myID = util.randomInt(100000, 999999);
     isSpawned = false;
 }
 
 void onDisable() {
+    netLeave();
     isSpawned = false;
 }
 
@@ -81,16 +84,18 @@ void onKey(String keyName, int keyCode, boolean state, boolean inGui) {
     String spawnKey = modules.getSliderString(getScriptName(), "Spawn Key");
     if (keyName.equalsIgnoreCase(spawnKey)) {
         if (isSpawned) {
+            netLeave();
             isSpawned = false;
             client.print(util.color("&7[&bGOLF&7] &fCourse packed up."));
         } else {
-            spawnCourse();
+            if (netModeIs("Guest")) netMsg("Guest mode: wait for the host to place the game.");
+            else spawnCourse();
         }
         return;
     }
 
     if (gameState == MG_OVER && keyName.equalsIgnoreCase("R")) {
-        resetGame();
+        userRestart();
     }
 }
 
@@ -141,7 +146,10 @@ void spawnCourse() {
     startY = oy;
     startZ = oz;
     isSpawned = true;
+    netBeginSpawn();
+    netClearOpp();
     resetGame();
+    netAfterSpawn(0);
 
     client.print(util.color("&8&m--------------------------------"));
     client.print(util.color("&b&lMINI GOLF &7- 9 holes"));
@@ -263,6 +271,7 @@ void resetBall() {
 }
 
 void onPreUpdate() {
+    netFlush();
     if (!isSpawned) return;
     Entity player = client.getPlayer();
     if (player == null) return;
@@ -301,14 +310,17 @@ void onPreUpdate() {
                 smoothCharge = 50;
             }
         } else if (gameState == MG_OVER) {
-            if (middleDown && !wasMiddleDown) resetGame();
+            if (middleDown && !wasMiddleDown) userRestart();
         }
     }
 
     wasMiddleDown = middleDown;
     wasJumpDown = jumpDown;
 
-    if (gameState == MG_ROLL) stepBall();
+    if (gameState == MG_ROLL) {
+        stepBall();
+        if (gameState != MG_ROLL) netSend("POS", hole + " " + totalStrokes + " " + ballU + " " + ballV);
+    }
     else if (gameState == MG_SINK) {
         pauseTicks--;
         if (pauseTicks <= 0) {
@@ -502,7 +514,8 @@ void gameOver() {
     gameState = MG_OVER;
     won = totalStrokes <= 36;
     banner = "";
-    if (!silent) {
+    netSend("END", "" + totalStrokes);
+    if (!silent && netRole == 0) {
         client.print(util.color("&7[&bGOLF&7] &f" + (won ? "victory" : "you are loser")));
         if (won) client.playSound("random.levelup", 1.0f, 1.0f);
         else client.playSound("random.pop", 0.8f, 0.7f);
@@ -594,6 +607,7 @@ void onRenderWorld(float partialTicks) {
     drawTrail();
     drawPreview();
     drawBall(partialTicks);
+    drawGhost();
 
     gl.enable(2884);
     gl.texture2d(true);
@@ -897,6 +911,7 @@ void onRenderTick(float partialTicks) {
     int[] display = client.getDisplaySize();
     float sx = display[0] / 2.0f;
     float sy = display[1] / 2.0f;
+    netHud(sx);
 
     if (gameState == MG_OVER) {
         drawResult(sx, sy);
@@ -958,6 +973,14 @@ void drawBanner(float sx, float sy) {
 }
 
 void drawResult(float sx, float sy) {
+    if (netRole != 0) {
+        String line = !oppDone ? "waiting for " + peerName + "..."
+            : totalStrokes == oppScore ? "draw" : (oppScore > totalStrokes ? "victory" : "you are loser");
+        drawCenteredText(line, sx, sy - 22.0f, 2.0f, 0xFFD166);
+        drawCenteredText("you " + totalStrokes + "  |  " + peerName + " " + oppScore, sx, sy + 14.0f, 0.9f, 0xFFFFFF);
+        if (oppDone) drawCenteredText("middle click to play again", sx, sy + 36.0f, 0.68f, 0xCCCCCC);
+        return;
+    }
     String text = won ? "victory" : "you are loser";
     int color = won ? 0x8FDF9A : 0xE08A7A;
     drawCenteredText(text, sx, sy - 22.0f, 2.8f, color);
@@ -971,7 +994,175 @@ void drawCenteredText(String text, float x, float y, float scale, int color) {
     render.text(text, x - w * 0.5f, y, scale, color, true);
 }
 
+// ---------------------------------------------------------------- multiplayer (party chat)
 
+int myID = -1, peerID = -1;
+int netRole = 0;              // 0 = local, 1 = host, 2 = guest
+String peerName = "Guest";
+ArrayList<String> netQueue = new ArrayList<>();
+long netLastSend = 0;
 
+boolean netModeIs(String mode) {
+    return modules.getSliderString(getScriptName(), "Mode").equals(mode);
+}
 
+void netBeginSpawn() {
+    netRole = netModeIs("Host") ? 1 : 0;
+    peerID = -1;
+    peerName = "Guest";
+    netQueue.clear();
+}
 
+void netAfterSpawn(double size) {
+    if (netRole == 1) netSend("SP", startX + " " + startY + " " + startZ + " " + dirX + " " + dirZ
+        + " " + size + " " + client.getUser());
+}
+
+// The trailing number keeps Hypixel from rejecting a repeated message.
+void netSend(String cmd, String args) {
+    if (netRole == 0) return;
+    netQueue.add("/pc !GLF " + cmd + " " + myID + " " + args + " " + (client.time() % 100000L));
+}
+
+void netFlush() {
+    if (netQueue.isEmpty() || client.time() - netLastSend < 1000L) return;
+    netLastSend = client.time();
+    client.chat(netQueue.remove(0));
+}
+
+void netLeave() {
+    netQueue.clear();
+    if (netRole != 0 && isSpawned) client.chat("/pc !GLF RM " + myID + " " + (client.time() % 100000L));
+    netRole = 0;
+    peerID = -1;
+}
+
+void netMsg(String text) {
+    client.print(util.color("&7[&bGOLF&7] &f" + text));
+}
+
+// The command is located by its tag, so any party chat format works.
+boolean onChat(String message, int type) {
+    String clean = util.strip(message);
+    int at = clean.indexOf("!GLF ");
+    if (at < 0 || !(netModeIs("Host") || netModeIs("Guest"))) return true;
+    try {
+        String[] a = clean.substring(at).trim().split(" ");
+        String cmd = a[1];
+        int id = Integer.parseInt(a[2]);
+        if (id == myID) return false;
+
+        if (cmd.equals("SP")) {
+            if (!netModeIs("Guest")) return false;
+            startX = Double.parseDouble(a[3]);
+            startY = Double.parseDouble(a[4]);
+            startZ = Double.parseDouble(a[5]);
+            dirX = Double.parseDouble(a[6]);
+            dirZ = Double.parseDouble(a[7]);
+            perpX = dirZ;
+            perpZ = -dirX;
+            netQueue.clear();
+            netRole = 2;
+            peerID = id;
+            peerName = a[9];
+            isSpawned = true;
+            netStart(Double.parseDouble(a[8]));
+            netSend("JN", id + " " + client.getUser());
+            netMsg("Joined " + peerName + "'s game.");
+        } else if (cmd.equals("JN")) {
+            if (netRole == 1 && peerID == -1 && Integer.parseInt(a[3]) == myID) {
+                peerID = id;
+                peerName = a[4];
+                netMsg(peerName + " joined your game!");
+            }
+        } else if (id == peerID) {
+            if (cmd.equals("RM")) {
+                netMsg(peerName + " left the game.");
+                isSpawned = false;
+                netRole = 0;
+                peerID = -1;
+            } else {
+                netData(cmd, a);
+            }
+        }
+    } catch (Exception e) {
+        return true;
+    }
+    return false;
+}
+
+boolean oppDone = false;
+int oppScore = 0, oppStep = 0;
+
+void netClearOpp() {
+    oppDone = false;
+    oppScore = 0;
+    oppStep = 0;
+}
+
+boolean canRestart() {
+    return netRole == 0 || oppDone;
+}
+
+void userRestart() {
+    if (!canRestart()) return;
+    netSend("RS", "");
+    netClearOpp();
+    resetGame();
+}
+
+void netHud(float sx) {
+    if (netRole == 0) return;
+    String text = peerID == -1 ? "waiting for an opponent..."
+        : peerName + "  |  " + (oppDone ? "finished" : "hole " + oppStep) + "  |  strokes " + oppScore;
+    drawCenteredText(text, sx, 76.0f, 0.75f, 0x7FE7FF);
+}
+
+int oppHole = 0;
+double ghostU = 0, ghostV = -6.0, oppU = 0, oppV = -6.0;
+
+void netStart(double size) {
+    showGuide = modules.getSliderString(getScriptName(), "Aim Guide").equals("On");
+    netClearOpp();
+    resetGame();
+}
+
+void netData(String cmd, String[] a) {
+    if (cmd.equals("POS")) {
+        oppStep = Integer.parseInt(a[3]);
+        oppScore = Integer.parseInt(a[4]);
+        oppU = Double.parseDouble(a[5]);
+        oppV = Double.parseDouble(a[6]);
+        if (oppHole != oppStep) {
+            ghostU = 0;
+            ghostV = -6.0;
+            oppHole = oppStep;
+        }
+    } else if (cmd.equals("END")) {
+        oppScore = Integer.parseInt(a[3]);
+        oppDone = true;
+    } else if (cmd.equals("RS") && gameState == MG_OVER) {
+        netClearOpp();
+        oppHole = 0;
+        resetGame();
+    }
+}
+
+// Cyan rings mark where the opponent's ball lies on the hole you are both playing.
+void drawGhost() {
+    if (netRole == 0 || oppHole != hole) return;
+    ghostU += (oppU - ghostU) * 0.08;
+    ghostV += (oppV - ghostV) * 0.08;
+    double x = courseWorldX(ghostU, ghostV), z = courseWorldZ(ghostU, ghostV);
+    for (int k = 0; k < 3; k++) {
+        double y = startY + GREEN_Y + BALL_R * (0.4 + 0.6 * k);
+        double rr = k == 1 ? BALL_R : BALL_R * 0.75;
+        Vec3 last = null;
+        for (int i = 0; i <= 16; i++) {
+            double an = 2 * Math.PI * i / 16;
+            Vec3 p = new Vec3(x + Math.cos(an) * rr, y, z + Math.sin(an) * rr);
+            if (last != null) render.line3D(last, p, 2.0f, 0xFF33CCFF);
+            last = p;
+        }
+    }
+}
