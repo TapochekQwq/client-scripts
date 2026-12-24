@@ -74,6 +74,9 @@ double hoopBaseY = 0;
 
 double charge      = 0;
 boolean charging   = false;
+// Random-enough session id appended to every payload, so our own echo is
+// recognised even when the chat name differs from getName().
+String myId        = "";
 long lastThrow     = 0;
 long lastSend      = 0;
 long flashTime     = 0;
@@ -108,6 +111,7 @@ void onLoad() {
     modules.registerButton("Sounds", true);
     modules.registerButton("Scoreboard", true);
 
+    myId = "i" + Long.toString(client.time() % 2000000000L, 36);
     loadHoop();
 }
 
@@ -463,7 +467,7 @@ boolean isSolo() {
 void send(String payload) {
     if (isSolo()) return;
     if (sendQueue.size() > 6) sendQueue.remove(0);
-    sendQueue.add(payload);
+    sendQueue.add(payload + " " + myId);
 }
 
 void flushQueue() {
@@ -486,7 +490,7 @@ boolean onChat(String message, int type) {
     if (sender == null || sender.isEmpty()) return true;
 
     // Our own party messages echo back; the shot is already simulated locally.
-    if (sender.equals(myName())) return false;
+    if (Arrays.asList(body.split(" ")).contains(myId) || sender.equalsIgnoreCase(myName())) return false;
 
     try {
         handlePayload(sender, body);
@@ -499,13 +503,13 @@ boolean onChat(String message, int type) {
 String extractSender(String head) {
     int colon = head.lastIndexOf(':');
     if (colon < 0) return null;
-    String left = head.substring(0, colon).trim();
-    // Strip rank tags like "[MVP+]" and the "Party >" prefix.
-    int close = left.lastIndexOf(']');
-    if (close >= 0 && close < left.length() - 1) left = left.substring(close + 1).trim();
-    int space = left.lastIndexOf(' ');
-    if (space >= 0) left = left.substring(space + 1).trim();
-    return left;
+    // Drop rank tags like "[MVP+]", then take the first nick-shaped word.
+    // Handles "Party > [MVP+] Name:" and "Party \u25b8 Name \u043f\u0438\u0448\u0435\u0442:".
+    String left = head.substring(0, colon).replaceAll("\\[[^\\]]*\\]", " ");
+    for (String word : left.split("\\s+")) {
+        if (word.matches("[A-Za-z0-9_]{1,16}") && !word.equalsIgnoreCase("Party")) return word;
+    }
+    return null;
 }
 
 void handlePayload(String sender, String body) {
