@@ -47,7 +47,7 @@ long[] placedAt = new long[SIZE * SIZE];
 double[][] sparks = new double[80][9];
 
 void onLoad() {
-    modules.registerSlider("Mode", "", 0, new String[]{"Bot", "Host", "Guest"});
+    modules.registerSlider("Mode", "", 2, new String[]{"Bot", "Host", "Guest"});
     modules.registerSlider("Spawn Key", "", 0, new String[]{"U", "G", "M", "O", "T"});
     modules.registerSlider("Board Distance", " blocks", 3.2, 2.8, 4.2, 0.2);
     modules.registerSlider("Bot Level", "", 1, new String[]{"light", "normal", "high"});

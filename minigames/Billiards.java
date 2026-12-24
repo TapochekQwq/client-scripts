@@ -45,7 +45,7 @@ String guestName = "";
 String spawnKey = "U";
 
 void onLoad() {
-    modules.registerSlider("Mode", "", 0, new String[]{"Singleplayer", "Bots", "Multiplayer (Host)", "Multiplayer (Guest)"});
+    modules.registerSlider("Mode", "", 3, new String[]{"Singleplayer", "Bots", "Multiplayer (Host)", "Multiplayer (Guest)"});
     modules.registerSlider("Bot Intelligence", "", 1, new String[]{"light", "normal", "high"});
     modules.registerSlider("Table Length", " blocks", 20.0, 5.0, 25.0, 1.0);
     modules.registerSlider("Table Width", " blocks", 10.0, 5.0, 20.0, 1.0);

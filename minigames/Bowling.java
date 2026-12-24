@@ -64,7 +64,7 @@ boolean showGuide = true;
 int[] ballRGB = new int[]{35, 105, 220};
 
 void onLoad() {
-    modules.registerSlider("Mode", "", 0, new String[]{"Solo", "Host", "Guest"});
+    modules.registerSlider("Mode", "", 2, new String[]{"Solo", "Host", "Guest"});
     modules.registerSlider("Spawn Key", "", 0, new String[]{"U", "B", "N", "G"});
     modules.registerSlider("Lane Length", " blocks", 20.0, 14.0, 28.0, 1.0);
     modules.registerSlider("Ball Style", "", 0, new String[]{"Ocean", "Lava", "Toxic", "Galaxy", "Classic"});

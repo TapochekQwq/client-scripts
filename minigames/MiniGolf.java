@@ -63,7 +63,7 @@ int bannerColor = 0xFFFFFF;
 long bannerUntil = 0;
 
 void onLoad() {
-    modules.registerSlider("Mode", "", 0, new String[]{"Solo", "Host", "Guest"});
+    modules.registerSlider("Mode", "", 2, new String[]{"Solo", "Host", "Guest"});
     modules.registerSlider("Spawn Key", "", 0, new String[]{"U", "G", "N", "O", "M"});
     modules.registerSlider("Aim Guide", "", 0, new String[]{"On", "Off"});
 }

@@ -52,7 +52,7 @@ long bannerUntil = 0;
 double[][] sparks = new double[80][9];
 
 void onLoad() {
-    modules.registerSlider("Mode", "", 0, new String[]{"Bot", "Host", "Guest"});
+    modules.registerSlider("Mode", "", 2, new String[]{"Bot", "Host", "Guest"});
     modules.registerSlider("Spawn Key", "", 0, new String[]{"U", "K", "N", "G", "J", "L"});
     modules.registerSlider("Board Distance", " blocks", 5.0, 4.0, 6.5, 0.5);
     modules.registerSlider("Bot Level", "", 1, new String[]{"light", "normal", "high"});
